@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>repayment-preview</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ─── 内嵌数据 ──────────────────────────────── -->
+
+  <script>
+  // ============================================================
+  // 配置（修改需提交代码）
+  // ============================================================
+  const CONFIG = {
+    total_debt: 10000,
+    daily_amount: 10,
+    deadline: '2028-12-26',
+  };
+
+  // ============================================================
+  // 还款记录（手动维护）
+  // ============================================================
+  const RECORDS = [
+    { date: '2026-03-21', amount: 600 },
+    { date: '2026-05-20', amount: 900 },
+    { date: '2026-08-29', amount: 900 },
+  /* __RECORDS_MARKER__ */
+  ];
+
+  </script>
+
+  <!-- ─── HTML 结构 ─────────────────────────────── -->
+
+  <div class="container">
+
+    <!-- a. 金额输入区 -->
+    <div class="section">
+      <label class="label" for="amountInput">输入还款金额（实时预览）：</label>
+      <input
+        type="number"
+        id="amountInput"
+        class="input"
+        placeholder=""
+        step="0.01"
+        min="0.01"
+        autofocus
+      >
+    </div>
+
+    <!-- b. 历史还款记录 -->
+    <div class="section table-section">
+      <div class="label">历史还款记录：</div>
+      <table id="recordTable" class="table">
+        <thead>
+          <tr>
+            <th>日期</th>
+            <th>金额（元）</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <div id="emptyHint" class="empty-hint">暂无还款记录</div>
+    </div>
+
+    <!-- c. 页脚统计 -->
+    <div class="footer">
+      <div class="stat-row">
+        <span class="stat-label">下次还款日：</span>
+        <span id="nextDate" class="stat-value">--</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-label">还款总额：</span>
+        <span id="totalRepaid" class="stat-value">--</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-label">剩余待还：</span>
+        <span id="remaining" class="stat-value">--</span>
+      </div>
+      <div class="progress-section">
+        <div class="stat-label">还款进度：</div>
+        <div class="progress-bar">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+        <span id="progressText" class="progress-text">0%</span>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 逾期提示弹窗 -->
+  <div id="overdueModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-icon">⚠️</div>
+      <div class="modal-title">逾期提醒</div>
+      <div class="modal-body">当前还款进度落后于预期，请及时还款以避免逾期！</div>
+      <button id="modalClose" class="btn">知道了</button>
+    </div>
+  </div>
+
+  <!-- ─── 前端逻辑 ──────────────────────────────── -->
+
+  <script>
+  // ============================================================
+  // DOM 引用
+  // ============================================================
+
+  const amountInput = document.getElementById('amountInput');
+  const recordTable = document.getElementById('recordTable');
+  const tableBody   = recordTable.querySelector('tbody');
+  const emptyHint   = document.getElementById('emptyHint');
+  const nextDateEl  = document.getElementById('nextDate');
+  const totalRepaidEl = document.getElementById('totalRepaid');
+  const remainingEl = document.getElementById('remaining');
+  const progressFill = document.getElementById('progressFill');
+  const progressText = document.getElementById('progressText');
+  const overdueModal = document.getElementById('overdueModal');
+  const modalClose  = document.getElementById('modalClose');
+
+  // ============================================================
+  // 工具函数
+  // ============================================================
+
+  function escapeHtml(str) {
+    const d = document.createElement('div');
+    d.textContent = str;
+    return d.innerHTML;
+  }
+
+  function todayISO() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function parseDate(str) {
+    const [y, m, d] = str.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  function daysBetween(a, b) {
+    return Math.floor((a.getTime() - b.getTime()) / (1000 * 60 * 60 * 24));
+  }
+
+  // 实时预览：输入框当前有效金额（空/非法时返回 null）
+  function previewAmount() {
+    const raw = amountInput.value.trim();
+    if (!raw) return null;
+    const amount = parseFloat(raw);
+    if (isNaN(amount) || amount <= 0) return null;
+    return amount;
+  }
+
+  // 有效记录 = 基础记录 + 预览记录（清空输入即恢复基础记录）
+  function effectiveRecords() {
+    const amt = previewAmount();
+    if (amt == null) return RECORDS;
+    return [...RECORDS, { date: todayISO(), amount: amt }];
+  }
+
+  function totalRepaid() {
+    return effectiveRecords().reduce((sum, r) => sum + (r.amount || 0), 0);
+  }
+
+  function remaining() {
+    return CONFIG.total_debt - totalRepaid();
+  }
+
+  function isOverdue() {
+    const today = parseDate(todayISO());
+    const deadline = parseDate(CONFIG.deadline);
+    const daysRemaining = Math.max(0, daysBetween(deadline, today));
+    const expectedRemaining = daysRemaining * CONFIG.daily_amount;
+    return remaining() >= expectedRemaining + CONFIG.daily_amount;
+  }
+
+  function nextRepaymentDate() {
+    const rem = remaining();
+    if (rem <= 0) return '已还清';
+    const daysNeeded = Math.ceil(rem / CONFIG.daily_amount);
+    const next = new Date(parseDate(CONFIG.deadline));
+    next.setDate(next.getDate() - daysNeeded);
+    const today = parseDate(todayISO());
+    if (next < today) return todayISO();
+    const y = next.getFullYear();
+    const m = String(next.getMonth() + 1).padStart(2, '0');
+    const d = String(next.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function progress() {
+    if (CONFIG.total_debt <= 0) return 100;
+    return Math.min((totalRepaid() / CONFIG.total_debt) * 100, 100);
+  }
+
+  // ============================================================
+  // 渲染
+  // ============================================================
+
+  function renderTable() {
+    tableBody.innerHTML = '';
+
+    if (effectiveRecords().length === 0) {
+      emptyHint.classList.remove('hidden');
+      return;
+    }
+
+    emptyHint.classList.add('hidden');
+
+    // 按日期升序
+    const sorted = [...effectiveRecords()].sort((a, b) => a.date.localeCompare(b.date));
+
+    for (const r of sorted) {
+      const tr = document.createElement('tr');
+
+      tr.innerHTML = `
+        <td>${escapeHtml(r.date)}</td>
+        <td>${r.amount.toFixed(2)}</td>
+      `;
+      tableBody.appendChild(tr);
+    }
+  }
+
+  function renderFooter() {
+    nextDateEl.textContent = nextRepaymentDate();
+    totalRepaidEl.textContent = `${totalRepaid().toFixed(2)} 元`;
+
+    const rem = remaining();
+    if (rem < 0) {
+      remainingEl.textContent = `0.00 元（已超额还款 ${(-rem).toFixed(2)} 元）`;
+    } else {
+      remainingEl.textContent = `${rem.toFixed(2)} 元`;
+    }
+
+    const pct = Math.round(progress());
+    progressFill.style.width = `${pct}%`;
+    progressText.textContent = `${pct}%`;
+  }
+
+  function refresh() {
+    renderTable();
+    renderFooter();
+  }
+
+  // ============================================================
+  // 事件绑定
+  // ============================================================
+
+  // 实时预览：输入即刷新，清空即恢复
+  amountInput.addEventListener('input', refresh);
+
+  // 逾期弹窗
+  modalClose.addEventListener('click', () => {
+    overdueModal.classList.add('hidden');
+  });
+  overdueModal.addEventListener('click', (e) => {
+    if (e.target === overdueModal) overdueModal.classList.add('hidden');
+  });
+
+  // ============================================================
+  // 启动
+  // ============================================================
+
+  refresh();
+  if (isOverdue()) overdueModal.classList.remove('hidden');
+  </script>
+</body>
+</html>
